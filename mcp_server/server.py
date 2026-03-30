@@ -19,95 +19,65 @@ from csdn_blog_publisher import CSDNBlogPublisher  # noqa: E402
 mcp = FastMCP("csdn-publisher")
 
 
-MARKDOWN_FORMAT_GUIDE = """# CSDN 博客 Markdown 格式规范
+MARKDOWN_FORMAT_GUIDE = """# CSDN 博客 Markdown 严格规范（机器可执行）
 
-## 文件结构
+## 强制要求
 
-你的 Markdown 博客必须遵循以下格式：
+1. 必须输出完整 Markdown 文件，不允许输出解释文字。
+2. 文件只能有一个 Front Matter，且必须在文件最开头。
+3. Front Matter 结束后必须空一行，再开始正文。
+4. Front Matter 字段顺序必须固定，不能增删、不能换序：
+     - title
+     - tags
+     - category
+     - use_ai_summary
+     - activity
+     - topic
+5. use_ai_summary 只能是 true 或 false（小写）。
+6. activity 和 topic 为空时必须写 null（小写），不能写空字符串。
+7. tags 必须是 YAML 数组（一行一个 `- `），即使为空也要保留 `tags:` 行。
+8. 正文必须包含至少一个一级标题（`# 标题`）。
 
-### 1. Front Matter（YAML 元数据）
-文件顶部必须包含 YAML Front Matter，格式如下：
+## 唯一允许的模板
 
-\`\`\`yaml
+```markdown
 ---
-title: 文章标题（必填，5-100字）
-tags: 
-  - python
-  - 自动化
-category: Python
-use_ai_summary: true
-activity: null
-topic: null
----
-\`\`\`
-
-**字段说明：**
-- `title` (string, 必填): 文章标题，5-100 个字
-- `tags` (array): 标签列表，每个标签一行以 `- ` 开头
-- `category` (string): 文章分类（如 Python、Java、前端、后端等）
-- `use_ai_summary` (boolean): 是否使用 AI 提取摘要（true/false）
-- `activity` (string or null): 创作活动名称，无则填 null
-- `topic` (string or null): 创作话题，无则填 null
-
-**顺序严格要求：** title → tags → category → use_ai_summary → activity → topic
-
-### 2. 正文内容
-
-紧跟 Front Matter 后，写文章正文。
-
-**格式要求：**
-- 使用 Markdown 语法：# 标题、## 小标题、### 三级标题
-- 包含段落、列表（有序/无序）、代码块等结构
-- 保持段落清晰，逻辑完整
-- 代码块使用标准 Markdown 语法：\`\`\`language 代码 \`\`\`
-
-**内容结构建议：**
-1. 简介（说明文章目的和主要内容）
-2. 分点说明（核心知识点或步骤）
-3. 总结（要点回顾或建议）
-
-## 验证清单
-
-发布前请确保：
-- [ ] Front Matter 存在且格式正确
-- [ ] title 字数在 5-100 之间
-- [ ] tags 是数组格式，每个标签独占一行
-- [ ] 所有必填字段都有值（或用 null）
-- [ ] 正文包含至少一个 # 标题
-- [ ] 正文内容不为空
-- [ ] 代码块标记正确闭合
-
-## 例子
-
-\`\`\`markdown
----
-title: Python 自动化测试最佳实践
-tags: 
-  - python
-  - 自动化
-  - 测试
-category: Python
+title: 文章标题（5-100字）
+tags:
+    - 标签1
+    - 标签2
+category: 技术分享
 use_ai_summary: true
 activity: null
 topic: null
 ---
 
-# Python 自动化测试最佳实践
+# 文章标题
 
-## 简介
+正文内容...
+```
 
-自动化测试是现代软件开发的必需能力...
+## 字段校验规则
 
-## 核心要点
+- title: 必填，长度 5-100。
+- tags: 必填键，值为数组；可空数组。
+- category: 必填，非空字符串。
+- use_ai_summary: 必填，布尔值。
+- activity: 必填，可为字符串或 null。
+- topic: 必填，可为字符串或 null。
 
-1. 使用 pytest 框架
-2. 编写可重用的 fixture
-3. 定期运行测试
+## 纠错流程（必须执行）
 
-## 总结
+1. 先读取原文。
+2. 按上方“唯一允许的模板”重写为规范格式。
+3. 不保留重复 front matter、重复 title 字段、或 front matter 外的元数据残留。
+4. 再执行格式校验；若失败，继续修正直到通过。
 
-...
-\`\`\`
+## 失败处理
+
+- 如果 title 缺失：从正文第一个一级标题提取；仍缺失则使用“未命名技术分享”。
+- 如果正文没有一级标题：自动在正文顶部补 `# {title}`。
+- 如果字段缺失：按默认值补齐。
 """
 
 
@@ -117,67 +87,207 @@ def _to_bool(value: str, default: bool) -> bool:
     return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
+REQUIRED_FRONT_MATTER_ORDER = ["title", "tags", "category", "use_ai_summary", "activity", "topic"]
+
+
+def _normalize_text(content: str) -> str:
+    return content.replace("\r\n", "\n").lstrip("\ufeff")
+
+
+def _split_front_matter(content: str) -> tuple[str | None, str]:
+    text = _normalize_text(content).lstrip("\n")
+    match = re.match(r"^---\s*\n(.*?)\n---\s*\n?(.*)$", text, re.DOTALL)
+    if not match:
+        return None, text.strip()
+    return match.group(1), match.group(2).strip()
+
+
+def _parse_front_matter(frontmatter_text: str | None) -> dict[str, Any]:
+    metadata: dict[str, Any] = {}
+    if not frontmatter_text:
+        return metadata
+
+    current_key: str | None = None
+    for raw_line in frontmatter_text.split("\n"):
+        line = raw_line.rstrip()
+        if not line.strip():
+            continue
+
+        if line.lstrip().startswith("- "):
+            if current_key and isinstance(metadata.get(current_key), list):
+                metadata[current_key].append(line.lstrip()[2:].strip())
+            continue
+
+        if ":" not in line:
+            continue
+
+        key, value = line.split(":", 1)
+        key = key.strip()
+        value = value.strip()
+        current_key = key
+
+        if value == "":
+            metadata[key] = []
+        elif value.lower() == "true":
+            metadata[key] = True
+        elif value.lower() == "false":
+            metadata[key] = False
+        elif value.lower() == "null":
+            metadata[key] = None
+        else:
+            metadata[key] = value
+
+    return metadata
+
+
+def _extract_title_from_body(body: str) -> str | None:
+    title_match = re.search(r"^#\s+(.+)$", body, re.MULTILINE)
+    if title_match:
+        return title_match.group(1).strip()
+    return None
+
+
+def _normalize_title(title: str | None) -> str:
+    value = (title or "").strip()
+    if not value:
+        value = "未命名技术分享"
+    if len(value) < 5:
+        value = f"{value} 技术分享"
+    if len(value) > 100:
+        value = value[:100].strip()
+    return value
+
+
+def _normalize_tags(tags: Any) -> list[str]:
+    values: list[str]
+    if tags is None:
+        values = []
+    elif isinstance(tags, list):
+        values = [str(tag).strip() for tag in tags]
+    else:
+        values = [segment.strip() for segment in str(tags).split(",")]
+
+    unique: list[str] = []
+    for item in values:
+        if item and item not in unique:
+            unique.append(item)
+    return unique
+
+
+def _build_canonical_markdown(metadata: dict[str, Any], body: str) -> str:
+    lines: list[str] = ["---"]
+    lines.append(f"title: {metadata['title']}")
+    lines.append("tags:")
+    for tag in metadata["tags"]:
+        lines.append(f"  - {tag}")
+    lines.append(f"category: {metadata['category']}")
+    lines.append(f"use_ai_summary: {'true' if metadata['use_ai_summary'] else 'false'}")
+    lines.append(f"activity: {metadata['activity'] if metadata['activity'] is not None else 'null'}")
+    lines.append(f"topic: {metadata['topic'] if metadata['topic'] is not None else 'null'}")
+    lines.append("---")
+    lines.append("")
+    lines.append(body.strip())
+    lines.append("")
+    return "\n".join(lines)
+
+
+def normalize_markdown_format(content: str) -> tuple[str, dict[str, Any], list[str]]:
+    frontmatter_text, body = _split_front_matter(content)
+    parsed = _parse_front_matter(frontmatter_text)
+    changes: list[str] = []
+
+    title_source = parsed.get("title") or _extract_title_from_body(body)
+    title = _normalize_title(str(title_source) if title_source is not None else None)
+    if parsed.get("title") != title:
+        changes.append("title 已规范化")
+
+    tags = _normalize_tags(parsed.get("tags"))
+    if parsed.get("tags") != tags:
+        changes.append("tags 已规范化为数组")
+
+    category = parsed.get("category")
+    if not category:
+        category = "技术分享"
+        changes.append("category 缺失，已补默认值")
+    else:
+        category = str(category).strip()
+
+    use_ai_summary = parsed.get("use_ai_summary")
+    if not isinstance(use_ai_summary, bool):
+        use_ai_summary = True
+        changes.append("use_ai_summary 非布尔值，已修正为 true")
+
+    activity = parsed.get("activity")
+    if activity is not None:
+        activity = str(activity).strip() or None
+
+    topic = parsed.get("topic")
+    if topic is not None:
+        topic = str(topic).strip() or None
+
+    normalized_body = body.strip()
+    if not normalized_body:
+        normalized_body = f"# {title}\n\n请补充正文内容。"
+        changes.append("正文为空，已生成占位正文")
+    elif not re.search(r"^#\s+", normalized_body, re.MULTILINE):
+        normalized_body = f"# {title}\n\n{normalized_body}"
+        changes.append("正文缺少一级标题，已补齐")
+
+    normalized_metadata = {
+        "title": title,
+        "tags": tags,
+        "category": category,
+        "use_ai_summary": use_ai_summary,
+        "activity": activity,
+        "topic": topic,
+    }
+    canonical = _build_canonical_markdown(normalized_metadata, normalized_body)
+
+    if _normalize_text(content).strip() != canonical.strip():
+        changes.append("Front Matter 顺序与格式已统一")
+
+    return canonical, normalized_metadata, changes
+
+
 def validate_markdown_format(content: str) -> tuple[bool, list[str]]:
     """
     验证 Markdown 内容是否符合 CSDN 博客格式规范。
-    
+
     Returns:
         (is_valid, list_of_errors)
     """
-    errors = []
-    
-    # 检查 Front Matter
-    if not content.startswith("---"):
-        errors.append("❌ 文件必须以 --- 开头（YAML Front Matter）")
-        return False, errors
-    
-    # 提取 Front Matter
-    parts = content.split("---", 2)
-    if len(parts) < 3:
-        errors.append("❌ Front Matter 没有正确闭合（需要两行 ---）")
-        return False, errors
-    
-    frontmatter_text = parts[1]
-    body = parts[2].strip()
-    
-    # 验证 title 存在
-    if "title:" not in frontmatter_text:
-        errors.append("❌ Front Matter 缺少 title 字段")
-    else:
-        title_match = re.search(r'title:\s*(.+)', frontmatter_text)
-        if title_match:
-            title = title_match.group(1).strip()
-            if len(title) < 5 or len(title) > 100:
-                errors.append(f"⚠️ title 字数不符合要求（当前 {len(title)} 字，需要 5-100 字）: {title}")
-    
-    # 验证 tags 格式
-    if "tags:" in frontmatter_text:
-        tags_section = re.search(r'tags:\s*([\s\S]*?)(?=\n[a-z]|\Z)', frontmatter_text)
-        if tags_section:
-            tags_text = tags_section.group(1)
-            if not re.search(r'^\s*-\s+\S', tags_text, re.MULTILINE):
-                errors.append("⚠️ tags 格式不正确（应为数组格式，每行以 '- ' 开头）")
-    
-    # 验证必填字段
-    required_fields = ["title", "category", "use_ai_summary"]
-    for field in required_fields:
-        if field not in frontmatter_text:
-            errors.append(f"⚠️ Front Matter 缺少 {field} 字段")
-    
-    # 验证正文
-    if not body:
-        errors.append("❌ 文章正文为空")
-        return False, errors
-    
-    # 检查是否有标题
-    if not re.search(r'^#\s+', body, re.MULTILINE):
-        errors.append("❌ 正文缺少 Markdown 标题（# 开头）")
-    
-    # 如果没有错误，返回成功
-    if not errors:
-        errors.append("✅ 格式验证通过")
-    
-    return len(errors) == 1, errors  # 只有一个"通过"信息时返回 True
+    errors: list[str] = []
+    text = _normalize_text(content)
+
+    frontmatter_text, body = _split_front_matter(text)
+    if frontmatter_text is None:
+        return False, ["❌ 缺少或无法解析 Front Matter（文件需以 --- 开头并正确闭合）"]
+
+    metadata = _parse_front_matter(frontmatter_text)
+
+    for field in REQUIRED_FRONT_MATTER_ORDER:
+        if field not in metadata:
+            errors.append(f"❌ Front Matter 缺少字段: {field}")
+
+    title = str(metadata.get("title", "")).strip()
+    if not title:
+        errors.append("❌ title 不能为空")
+    elif len(title) < 5 or len(title) > 100:
+        errors.append(f"❌ title 字数不符合要求（当前 {len(title)}，需 5-100）")
+
+    tags = metadata.get("tags")
+    if not isinstance(tags, list):
+        errors.append("❌ tags 必须是数组格式")
+
+    if not isinstance(metadata.get("use_ai_summary"), bool):
+        errors.append("❌ use_ai_summary 必须是布尔值（true/false）")
+
+    if not body.strip():
+        errors.append("❌ 正文不能为空")
+    elif not re.search(r"^#\s+", body, re.MULTILINE):
+        errors.append("❌ 正文必须包含至少一个一级标题（# 标题）")
+
+    return len(errors) == 0, errors
 
 
 class PublisherRuntime:
@@ -215,86 +325,32 @@ def blog_format_guide(context: str = "general") -> str:
 
 
 @mcp.tool()
-async def validate_markdown_format_tool(markdown_content: str) -> dict[str, Any]:
-    """验证 Markdown 内容是否符合 CSDN 博客格式规范。
-    
-    这个工具会检查：
-    - Front Matter（YAML 头部）是否存在且格式正确
-    - title 字数是否在 5-100 之间
-    - tags 是否为数组格式
-    - 必填字段（title、category、use_ai_summary）是否都有
-    - 正文是否包含 Markdown 标题
-    
-    Args:
-        markdown_content: 完整的 Markdown 文件内容
-    
-    Returns:
-        {
-            "valid": bool,
-            "errors": list[str],
-            "message": "具体反馈"
-        }
+async def get_blog_format_prompt() -> dict[str, Any]:
+    """返回给 Agent 的严格格式化 Prompt（仅返回规范文本，不改文件）。
+
+    适用场景：
+    - 客户端不支持 MCP prompt 能力
+    - 需要通过 tool 调用拿到完整格式规范
     """
-    is_valid, errors = validate_markdown_format(markdown_content)
     return {
-        "valid": is_valid,
-        "errors": errors,
-        "message": "✅ 格式验证通过，可以发布" if is_valid else "❌ 格式验证失败，请按上述提示修正后再试"
+        "ok": True,
+        "prompt": MARKDOWN_FORMAT_GUIDE,
+        "message": "请将 prompt 原文交给 Agent，按规范改写 Markdown 文件后再调用 publish_file。",
     }
 
 
 @mcp.tool()
-async def check_login_status() -> dict[str, Any]:
-    """检查 CSDN 编辑器的登录状态。
-    
-    这个工具检查保存的登录态（csdn_auth.json）是否仍然有效。
-    如果无效，返回 logged_in=false，你可以后续调用 ensure_login 进行登录。
-    
-    Returns:
-        {
-            "logged_in": bool,
-            "storage_state_path": str,
-            "headless": bool,
-            "message": str
-        }
-    """
-    async with runtime._lock:
-        publisher = await runtime.get_publisher()
-        is_logged_in = await publisher.check_login()
-        return {
-            "logged_in": is_logged_in,
-            "storage_state_path": runtime._storage,
-            "headless": runtime._headless,
-            "message": "login ok" if is_logged_in else "login required",
-        }
-
-
-@mcp.tool()
-async def ensure_login() -> dict[str, Any]:
-    """Ensure login is valid. If invalid, open page and wait for manual login."""
-    async with runtime._lock:
-        publisher = await runtime.get_publisher()
-        await publisher.wait_for_login()
-        return {
-            "ok": True,
-            "message": "editor ready and login confirmed",
-            "storage_state_path": runtime._storage,
-        }
-
-
-@mcp.tool()
-async def publish_file(file_path: str, skip_validation: bool = False) -> dict[str, Any]:
+async def publish_file(file_path: str) -> dict[str, Any]:
     """发布一个 Markdown 文件到 CSDN。
     
     这个工具会：
     1. 读取 Markdown 文件
-    2. 验证格式是否符合规范（除非 skip_validation=true）
+    2. 强制校验格式（不可跳过）
     3. 解析 Front Matter 元数据
     4. 自动发布到 CSDN
     
     Args:
         file_path: 相对或绝对路径，如 'blogs/my-article.md'
-        skip_validation: 是否跳过格式验证（默认 false，建议保留验证）
     
     Returns:
         {
@@ -315,72 +371,32 @@ async def publish_file(file_path: str, skip_validation: bool = False) -> dict[st
             content = f.read()
     except Exception as e:
         return {"ok": False, "error": f"failed to read file: {e}"}
-    
-    # 验证格式（除非明确跳过）
-    if not skip_validation:
-        is_valid, errors = validate_markdown_format(content)
-        if not is_valid:
-            return {
-                "ok": False,
-                "validation_errors": errors,
-                "message": "格式验证失败，请先修正文件格式再发布"
-            }
+
+    is_valid, errors = validate_markdown_format(content)
+    if not is_valid:
+        return {
+            "ok": False,
+            "validation_errors": errors,
+            "message": "格式校验失败。请先根据 blog_format_guide 修正文档后再发布。",
+        }
+
+    normalized_content, metadata, _ = normalize_markdown_format(content)
+    _, body = _split_front_matter(normalized_content)
+    publish_body = body if body else content
+    title = metadata["title"]
+    tags = metadata["tags"]
+    category = metadata["category"]
+    use_ai_summary = metadata["use_ai_summary"]
+    activity = metadata["activity"]
+    topic = metadata["topic"]
 
     # 发布文件
     async with runtime._lock:
         publisher = await runtime.get_publisher()
         await publisher.wait_for_login()
-        ok = await publisher.publish_from_file(abs_path)
-        return {
-            "ok": bool(ok),
-            "file": abs_path,
-            "message": "✅ 发布成功" if ok else "⚠️ 发布请求已提交，请检查 CSDN 发布结果",
-        }
-
-
-@mcp.tool()
-async def publish_markdown(
-    title: str,
-    content: str,
-    tags: list[str] | None = None,
-    category: str | None = None,
-    use_ai_summary: bool = True,
-    activity: str | None = None,
-    topic: str | None = None,
-) -> dict[str, Any]:
-    """直接发布 Markdown 内容到 CSDN（参数方式）。
-    
-    这个工具适用于你已经有格式化好的参数，直接组装发布的场景。
-    如果你有完整的 Markdown 文件（包含 Front Matter），建议用 publish_file。
-    
-    Args:
-        title: 文章标题（必填，5-100 字）
-        content: 文章正文（Markdown 格式）
-        tags: 标签列表，如 ["python", "自动化"]
-        category: 文章分类，如 "Python"、"Java" 等
-        use_ai_summary: 是否使用 AI 提取摘要（默认 true）
-        activity: 创作活动名称（可选）
-        topic: 创作话题（可选）
-    
-    Returns:
-        {
-            "ok": bool,
-            "title": str,
-            "message": str
-        }
-    
-    Note:
-        参数验证：
-        - title: 必填，长度 5-100
-        - content: 必填，不能为空
-        - tags: 大小写不敏感，建议小写
-    """
-    async with runtime._lock:
-        publisher = await runtime.get_publisher()
-        await publisher.wait_for_login()
         ok = await publisher.publish_blog(
             title=title,
-            content=content,
+            content=publish_body,
             tags=tags,
             category=category,
             use_ai_summary=use_ai_summary,
@@ -389,28 +405,9 @@ async def publish_markdown(
         )
         return {
             "ok": bool(ok),
-            "title": title,
-            "message": "published" if ok else "publish failed",
+            "file": abs_path,
+            "message": "✅ 发布成功" if ok else "⚠️ 发布请求已提交，请检查 CSDN 发布结果",
         }
-
-
-@mcp.tool()
-async def list_blog_files(folder: str = "blogs") -> dict[str, Any]:
-    """List markdown files in a blog folder."""
-    target = (PROJECT_ROOT / folder).resolve() if not Path(folder).is_absolute() else Path(folder)
-    if not target.exists() or not target.is_dir():
-        return {"ok": False, "error": f"folder not found: {folder}"}
-
-    files = sorted(str(p.relative_to(PROJECT_ROOT)) for p in target.glob("*.md") if p.is_file())
-    return {"ok": True, "folder": str(target), "count": len(files), "files": files}
-
-
-@mcp.tool()
-async def shutdown_browser() -> dict[str, Any]:
-    """Close browser context to release resources."""
-    async with runtime._lock:
-        await runtime.close()
-        return {"ok": True, "message": "browser closed"}
 
 
 def main() -> None:
